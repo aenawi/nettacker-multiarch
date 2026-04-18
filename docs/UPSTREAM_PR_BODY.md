@@ -1,74 +1,69 @@
+<!-- markdownlint-disable MD041 MD040 MD032 -->
 ## Summary
 
-Two-line fix to the Dockerfile to make the published image more ergonomic and attribution-compliant:
-
-1. Switch the final `CMD` to `ENTRYPOINT` so that `docker run owasp/nettacker <args>` appends arguments instead of replacing the command entirely.
-2. Add `LICENSE` to the `COPY` layer so the Apache-2.0 license text is embedded in the image at `/usr/src/owaspnettacker/LICENSE`.
+Add `COPY LICENSE ./` to the runtime stage of the Dockerfile so the Apache-2.0 license text lands inside every built image at `/usr/src/owaspnettacker/LICENSE`. One line + one comment + one blank line; zero runtime behavior change; ~11KB image size increase.
 
 ## Why
 
-### Problem 1 — `docker run owasp/nettacker --help` fails
+Apache-2.0 section 4(c) requires distributions of the work or derivative works to retain the license text. The multi-stage runtime image produced by the current Dockerfile ships the virtualenv and the `nettacker` wheel — both clean — but no LICENSE file ends up at a visible path in the final image.
 
-The current Dockerfile ends with:
+Verified by building `master` locally and inspecting:
 
-```dockerfile
-CMD [ "poetry", "run", "python", "./nettacker.py" ]
+```text
+$ docker run --rm --entrypoint sh nettacker:master -c \
+    'ls /usr/src/owaspnettacker/.venv/lib/python3.11/site-packages/nettacker-*.dist-info/'
+INSTALLER  METADATA  RECORD  REQUESTED  WHEEL  direct_url.json  entry_points.txt
 ```
 
-Because this is `CMD` (not `ENTRYPOINT`), any arguments passed to `docker run` **replace** it entirely. So the intuitive way to learn the CLI surface fails:
+Seven files, no `LICENSE`. Every other package in the venv (Flask, SQLAlchemy, cryptography, etc.) ships its LICENSE inside its own `dist-info/` — only nettacker's own wheel doesn't. So when a downstream distributor rebuilds the image (e.g. to produce a native `linux/arm64` variant for Apple Silicon, since the official hub image is amd64-only today), the rebuilder has to add a separate `COPY LICENSE` layer on top to stay compliant. That's easy to forget and clumsy to explain.
 
-```
-$ docker run --rm owasp/nettacker:latest --help
-docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "--help": executable file not found in $PATH
-```
+## The change
 
-Workaround today is either
-- drop the `--` flags and pass the bare command (`docker run image -i http://...` — only works because `-i` happens to not collide with a `docker run` flag), or
-- wrap the image: `docker run --entrypoint poetry owasp/nettacker ...`
+```diff
+@@ -47,6 +47,9 @@ ENV PATH=/usr/src/owaspnettacker/.venv/bin:$PATH
+ RUN pip install --no-deps --no-cache-dir nettacker-*.whl && \
+     rm -f nettacker-*.whl
 
-Switching to `ENTRYPOINT` makes `docker run <image> <args>` behave the way every user would expect — arguments append, `--help` works, `--show-all-modules` works, and the container stops being surprising.
++### Preserve Apache-2.0 license text in the final image for downstream attribution
++COPY LICENSE ./
 
-```dockerfile
-ENTRYPOINT [ "poetry", "run", "python", "./nettacker.py" ]
-```
-
-Verified locally against Nettacker 0.4.0 on both `linux/amd64` (Rosetta) and `linux/arm64` (native):
-
-```
-$ docker run --rm <image> --help
-<banner>
-usage: Nettacker [-L LANGUAGE] [-v] [--verbose-event] [-V] ...
+ ### We now have Nettacker installed in the virtualenv with 'nettacker' command which is the new entrypoint
+ ENV docker_env=true
+ ENTRYPOINT [ "nettacker" ]
 ```
 
-### Problem 2 — LICENSE not embedded in image
+Placed in the runtime stage (not the builder) so it lands in the final image without affecting the wheel build or the builder-stage cache layers.
 
-Apache-2.0 section 4(c) requires downstream distributions to preserve the license text. The current Dockerfile copies `README.md` but not `LICENSE`, so image rebuilds under third-party tags (for example, native `linux/arm64` republishes on Apple Silicon, which the official image doesn't yet serve) have to add a separate `COPY LICENSE` step as a layer on top, making compliance awkward.
+## Why Dockerfile and not pyproject.toml
 
-Adding `LICENSE` to the existing `COPY` line puts the notice in the image alongside `README.md` without changing layer count:
+Before writing this, I checked whether the cleaner fix would be to include LICENSE inside the wheel's `dist-info/` — benefitting `pip install nettacker` consumers too, not just Docker users. Tried two Poetry `include` syntaxes against current `poetry-core`:
 
-```dockerfile
-COPY nettacker.py poetry.lock pyproject.toml README.md LICENSE ./
+```toml
+# Attempt 1
+include = ["LICENSE"]
+
+# Attempt 2
+include = [{ path = "LICENSE", format = ["sdist", "wheel"] }]
 ```
 
-After the fix, `/usr/src/owaspnettacker/LICENSE` exists in every image, and downstream rebuilds inherit the attribution automatically.
+Neither placed `LICENSE` into `nettacker-*.dist-info/` in the built wheel. Poetry's `include` directive apparently copies into the wheel's top-level (next to the package directory) but not into `dist-info/`. The canonical fix at the packaging layer would require either migrating from legacy `[tool.poetry]` to PEP 621 `[project]` + `license-files = ["LICENSE"]`, or switching the build backend — a larger refactor than a compliance fix warrants.
+
+Happy to open a separate issue discussing the wheel-side fix if the maintainers would prefer that route long-term. This PR keeps scope to the minimum viable compliance improvement for the published Docker image.
 
 ## Compatibility
 
-- **Zero** runtime behavior change when invoked without arguments. Default container startup still runs `poetry run python ./nettacker.py` exactly as before.
-- **Zero** change to the `docker-compose.yml` the repo ships — Compose passes `command:` which is compatible with `ENTRYPOINT`-based images.
-- **Zero** source-code change. Only the Dockerfile differs.
-
-The only behavior that changes is arguments being appended instead of replacing — which is the pre-existing but undocumented expectation set by `docker run owasp/nettacker -i <target> -m <modules>` in the repo README (it works by coincidence today and still works after this fix).
+- **Zero** change to Nettacker runtime behavior. LICENSE file just exists in the image where a user might `docker cp` or `docker run --entrypoint sh` to inspect.
+- **Zero** change to `docker-compose.yml`, CI workflows, or any user-facing documented command.
+- **Zero** change to Python source or the published wheel.
+- Image grows by ~11KB (LICENSE file size) — negligible vs. the venv and wheel already present.
 
 ## Test plan
 
-- [x] `docker buildx build` succeeds on `linux/amd64` and `linux/arm64`
-- [x] `docker run --rm <image>` (no args) prints the banner + "Cannot specify the target(s)" error (same as before)
-- [x] `docker run --rm <image> --help` prints full argparse help (previously failed with `exec: "--help": executable file not found`)
-- [x] `docker run --rm <image> -i http://host --add-host=host:host-gateway -m port_scan,...` runs a real scan end-to-end (previously had to drop `--` prefixed flags)
-- [x] Image contains `/usr/src/owaspnettacker/LICENSE` identical to the repo's `LICENSE` file
-- [x] Existing `docker-compose up` still runs Nettacker with no compose changes
+- [x] `docker build .` succeeds on current master
+- [x] `docker run --rm --entrypoint sh <image> -c 'ls -la /usr/src/owaspnettacker/LICENSE'` shows the file present (11357 bytes, mode 644)
+- [x] `head -3 /usr/src/owaspnettacker/LICENSE` inside the image confirms it's the Apache-2.0 text
+- [x] `docker run --rm <image>` (no args) and `docker run --rm <image> --help` both behave identically to before (the CMD/ENTRYPOINT pair added in the recent multi-stage refactor is preserved unchanged)
 
-## References
+## Context
 
-- This change was surfaced while building native `linux/arm64` images for Apple Silicon. The downstream rebuild lives at [`ghcr.io/aenawi/nettacker-multiarch`](https://github.com/users/aenawi/packages/container/package/nettacker-multiarch) and [`docker.io/aldhaheri/nettacker-multiarch`](https://hub.docker.com/r/aldhaheri/nettacker-multiarch) for anyone who needs arm64-native today. The orchestrator and build patch live at a private side-projects repo; happy to share if the maintainers want to review the downstream build pipeline.
+Found this while building native multi-arch rebuilds for Apple Silicon workstations. The ENTRYPOINT fix I was also going to offer is already in master (thank you!) — this PR is just the remaining LICENSE piece. No strong opinion on final form; happy to iterate if the maintainers want the fix approached differently.
