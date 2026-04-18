@@ -9,11 +9,9 @@
 - **Scope**: add `COPY LICENSE ./` to the runtime stage of the upstream multi-stage Dockerfile so Apache-2.0 section 4(c) attribution is preserved in every built image.
 - **Notable**: upstream `master` already fixed the `CMD` → `ENTRYPOINT` issue that was present in 0.4.0 (multi-stage Dockerfile refactor), so the originally-intended ENTRYPOINT part of this PR was dropped.
 - **Pyproject route investigated and rejected**: tried `include = ["LICENSE"]` and `include = [{ path = "LICENSE", format = ["sdist", "wheel"] }]` against current `poetry-core`. Neither placed LICENSE into the nettacker wheel's `dist-info/`. A packaging-layer fix would require migrating to PEP 621 `[project]` style with `license-files`, or switching build backends — a much larger change than warranted for a single compliance gap.
-- **PR URL**: _pending_ — see `docs/UPSTREAM_PR.md` for the ready-to-run `gh pr create` command.
+- **PR URL**: <https://github.com/OWASP/Nettacker/pull/1520> (opened 2026-04-18)
 
 ---
-
-
 
 Tracks every Nettacker version rebuilt and published under this orchestrator.
 
