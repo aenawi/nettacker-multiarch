@@ -1,0 +1,17 @@
+diff --git a/Dockerfile b/Dockerfile
+index 95efa806..a12545fd 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -9,10 +9,10 @@ RUN apt-get update && \
+ WORKDIR /usr/src/owaspnettacker
+ 
+ COPY nettacker nettacker
+-COPY nettacker.py poetry.lock pyproject.toml README.md ./
++COPY nettacker.py poetry.lock pyproject.toml README.md LICENSE ./
+ 
+ RUN poetry install --no-cache --no-root --without dev --without test
+ 
+ ENV docker_env=true
+ 
+-CMD [ "poetry", "run", "python", "./nettacker.py" ]
++ENTRYPOINT [ "poetry", "run", "python", "./nettacker.py" ]
